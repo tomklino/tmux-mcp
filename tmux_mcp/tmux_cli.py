@@ -133,10 +133,26 @@ def cmd_new(args):
     record = _resolve_flag(args.record, cfg.get("record"))
     scroll_popup = _resolve_flag(args.experimental_scroll_popup, cfg.get("experimental_scroll_popup"))
     with_agent, agent = _resolve_agent(args.with_agent, cfg.get("with_agent"))
+    single_session = getattr(args, "single_session", False) is True
+    if single_session:
+        if not with_agent or agent != "pi":
+            print("Error: --single-session requires --with-agent pi", file=sys.stderr)
+            sys.exit(2)
+        pi = shutil.which("pi")
+        if not pi:
+            print("Error: --single-session requires pi and pi-mcp-adapter", file=sys.stderr)
+            sys.exit(1)
+        result = subprocess.run([pi, "--help"], capture_output=True, text=True)
+        if result.returncode != 0 or "--mcp-config" not in result.stdout:
+            print("Error: --single-session requires an enabled pi-mcp-adapter "
+                  "supporting --mcp-config (install with: pi install npm:pi-mcp-adapter)",
+                  file=sys.stderr)
+            sys.exit(1)
 
     # First-time UX: if user asked for Pi agent, offer to set up Pi MCP.
     if (
         with_agent
+        and not single_session
         and agent == "pi"
         and sys.stdin.isatty()
         and config.should_prompt_setup_pi_mcp()
@@ -177,8 +193,9 @@ def cmd_new(args):
             with_agent=with_agent,
             agent=agent,
             return_socket=True,
+            **({"single_session": True} if single_session else {}),
         )
-    except tmux_lib.SessionNameConflictError as exc:
+    except (tmux_lib.SessionNameConflictError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -475,6 +492,10 @@ def main():
             f"pane. Bare --with-agent launches '{WITH_AGENT_DEFAULT}'; pass "
             "--with-agent=<cmd> to launch a different agent."
         ),
+    )
+    new_parser.add_argument(
+        "--single-session", action="store_true",
+        help="Bind Pi's tmux MCP server to this session (requires --with-agent pi)",
     )
     new_parser.set_defaults(func=cmd_new)
 

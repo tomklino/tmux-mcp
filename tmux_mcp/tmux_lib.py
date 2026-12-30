@@ -239,8 +239,13 @@ def _setup_scroll_popup(socket: str, session_name: str) -> None:
     )
 
 
-def _agent_terminal_context(session_name: str) -> str:
+def _agent_terminal_context(session_name: str, single_session: bool = False) -> str:
     """System-prompt context telling the agent which terminal it controls."""
+    if single_session:
+        return (
+            "You share this tmux session with a human via the tmux-mcp server. "
+            "The tmux MCP tools are bound to the shared shell pane."
+        )
     return (
         f"You share this tmux session with a human via the tmux-mcp server. "
         f"The terminal you run commands in (via the tmux MCP tools) is named "
@@ -260,6 +265,7 @@ def create_tmux_session(
     with_agent: bool = False,
     agent: str = DEFAULT_AGENT,
     return_socket: Literal[True] = True,
+    single_session: bool = False,
 ) -> str: ...
 
 
@@ -271,6 +277,7 @@ def create_tmux_session(
     with_agent: bool = False,
     agent: str = DEFAULT_AGENT,
     return_socket: Literal[False] = False,
+    single_session: bool = False,
 ) -> bool: ...
 
 
@@ -281,6 +288,7 @@ def create_tmux_session(
     with_agent: bool = False,
     agent: str = DEFAULT_AGENT,
     return_socket: bool = False,
+    single_session: bool = False,
 ) -> bool | str:
     """
     Create a new detached tmux session with predefined settings and PS1.
@@ -291,10 +299,13 @@ def create_tmux_session(
         scroll_popup: If True, create on the experimental-scroll socket
             and install the wheel-up popup hooks.
         return_socket: If True, return the socket name (str) instead of a bool.
+        single_session: Launch Pi with an MCP server bound to this shell pane.
     Returns:
         True/socket-name on success, False on failure. Raises
         SessionNameConflictError if the name lives on another managed socket.
     """
+    if single_session and (not with_agent or agent != "pi"):
+        raise ValueError("single_session requires the pi agent")
     socket = scroll_popup_socket() if scroll_popup else default_socket()
 
     # Reject cross-socket dups: tmux new-session -A only sees the target socket.
@@ -429,17 +440,27 @@ def create_tmux_session(
     if with_agent:
         # Split side-by-side from the shell pane: shell stays left, agent
         # opens right and becomes the active pane (tmux default).
-        agent_context = _agent_terminal_context(session_name)
+        agent_context = _agent_terminal_context(session_name, single_session)
         agent_options = ""
         if agent == "pi":
             agent_options = " --exclude-tools bash"
             agent_context += "\nbash is not allowed - for any command use tmux-mcp"
-        agent_cmd = f"{agent}{agent_options} --append-system-prompt {shlex.quote(agent_context)}"
-        subprocess.run(
+        if single_session:
+            if not re.fullmatch(r"%\d+", shell_pane):
+                raise ValueError("Could not determine the shell pane for single-session Pi")
+            agent_cmd = _python_module_cmd("tmux_mcp.pi_single_session", [
+                "--session", session_name, "--socket", socket, "--pane", shell_pane,
+                "--prompt", agent_context,
+            ])
+        else:
+            agent_cmd = f"{agent}{agent_options} --append-system-prompt {shlex.quote(agent_context)}"
+        result = subprocess.run(
             ["tmux", "-L", socket, "split-window", "-h",
              "-t", shell_pane or session_name, agent_cmd],
             capture_output=True, text=True,
         )
+        if single_session and result.returncode != 0:
+            raise ValueError(f"Could not start Pi pane: {result.stderr.strip()}")
 
     return socket if return_socket else True
 
