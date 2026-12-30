@@ -614,6 +614,38 @@ class TestCreateSessionTargetPaneAndClaude:
         assert "green" in args[4]
         assert "bash is not allowed - for any command use tmux-mcp" in args[4].splitlines()
 
+    def test_with_single_session_pi_launches_bound_wrapper(self, monkeypatch):
+        import shlex
+
+        calls = []
+        monkeypatch.setattr(tmux_lib.subprocess, "run", self._run_factory(calls))
+        monkeypatch.setattr(permissions, "ensure_session_registered", lambda *_: None)
+        monkeypatch.setattr(tmux_lib, "default_socket", lambda: "special-socket")
+        monkeypatch.setattr(tmux_lib, "managed_sockets", lambda: ["special-socket"])
+
+        tmux_lib.create_tmux_session("green", with_agent=True, agent="pi",
+                                    single_session=True)
+        split = next(c for c in calls if "split-window" in c)
+        args = shlex.split(split[-1])
+        assert args[1:3] == ["-m", "tmux_mcp.pi_single_session"]
+        assert args[3:9] == ["--session", "green", "--socket", "special-socket",
+                              "--pane", "%5"]
+        assert "session_name" not in args[-1]
+        assert "shared shell pane" in args[-1]
+
+    def test_single_session_requires_pi(self):
+        with pytest.raises(ValueError, match="requires the pi agent"):
+            tmux_lib.create_tmux_session("green", with_agent=True, agent="claude",
+                                        single_session=True)
+
+    def test_single_session_fails_without_shell_pane(self, monkeypatch):
+        monkeypatch.setattr(tmux_lib.subprocess, "run",
+                            lambda *a, **k: MagicMock(returncode=0, stdout="", stderr=""))
+        monkeypatch.setattr(permissions, "ensure_session_registered", lambda *_: None)
+        with pytest.raises(ValueError, match="shell pane"):
+            tmux_lib.create_tmux_session("green", with_agent=True, agent="pi",
+                                        single_session=True)
+
     def test_with_custom_agent(self, monkeypatch):
         calls: list[list[str]] = []
         monkeypatch.setattr(tmux_lib.subprocess, "run", self._run_factory(calls))

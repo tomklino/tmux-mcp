@@ -4,12 +4,15 @@ MCP server for interacting with tmux sessions.
 Provides tools to read terminal output and execute commands in tmux sessions.
 """
 
+import argparse
 import asyncio
+import inspect
+import re
 from functools import wraps
 
 from mcp.server.fastmcp import FastMCP
 
-from tmux_mcp import tmux_lib
+from tmux_mcp import config, tmux_lib
 
 from tmux_mcp import permissions
 
@@ -180,8 +183,72 @@ def get_last_command_output(session_name: str) -> dict:
     return {"prompt": result.prompt, "command": result.command, "output": result.output}
 
 
+def create_single_session_server(
+    session: str, socket: str | None = None, pane: str | None = None
+) -> FastMCP:
+    """Create a server whose tools are bound to one session and optional pane."""
+    if not isinstance(session, str) or not session.strip():
+        raise ValueError("A non-empty session is required")
+    if socket is not None and (not isinstance(socket, str) or not socket.strip()):
+        raise ValueError("Socket must be a non-empty string")
+    if pane is not None and (not isinstance(pane, str) or not re.fullmatch(r"%\d+", pane)):
+        raise ValueError("Pane must be a tmux pane ID, for example %0")
+
+    server = FastMCP("tmux")
+    for fn in (get_last_lines, send_command, send_interrupt, execute_command,
+               wait_for_completion, get_last_command_output):
+        def bind_tool(tool):
+            @wraps(tool)
+            async def bound_tool(*args, **kwargs):
+                token = tmux_lib._bound_target.set((session, socket, pane))
+                try:
+                    return await asyncio.to_thread(tool, session, *args, **kwargs)
+                finally:
+                    tmux_lib._bound_target.reset(token)
+
+            signature = inspect.signature(tool)
+            bound_tool.__signature__ = signature.replace(
+                parameters=[p for p in signature.parameters.values()
+                            if p.name != "session_name"]
+            )
+            bound_tool.__doc__ = re.sub(
+                r"^\s*session_name:.*\n", "", tool.__doc__, flags=re.MULTILINE
+            )
+            server.tool()(bound_tool)
+
+        bind_tool(fn)
+    return server
+
+
 def main():
-    mcp.run()
+    parser = argparse.ArgumentParser(description="Serve tmux MCP tools")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--session", help="bind tools to this tmux session")
+    mode.add_argument("--multi-session", action="store_true",
+                      help="ignore singleSession configuration")
+    parser.add_argument("--socket", help="tmux socket for the bound session")
+    parser.add_argument("--pane", help="tmux pane ID within the bound session")
+    args = parser.parse_args()
+    try:
+        if args.multi_session and (args.socket is not None or args.pane is not None):
+            raise ValueError("--multi-session cannot be combined with --socket or --pane")
+        if args.session is not None:
+            # A command-line target replaces, rather than mixes with, a config target.
+            settings = {"session": args.session}
+        elif args.multi_session:
+            settings = {}
+        else:
+            settings = config.single_session_settings()
+        if args.socket is not None:
+            settings["socket"] = args.socket
+        if args.pane is not None:
+            settings["pane"] = args.pane
+        if settings and not settings.get("session"):
+            raise ValueError("--socket and --pane require a bound session")
+        server = create_single_session_server(**settings) if settings else mcp
+    except ValueError as exc:
+        parser.error(str(exc))
+    server.run()
 
 
 if __name__ == "__main__":

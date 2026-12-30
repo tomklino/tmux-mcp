@@ -27,6 +27,12 @@ _CONFIG_TEMPLATE = """\
 # Can be overridden at runtime with the TMUX_MCP_SOCKET environment variable.
 # defaultSocket: tmux-mcp
 
+# Bind the MCP server to one session (optional).
+# singleSession:
+#   session: green
+#   socket: tmux-mcp  # optional; otherwise search managed sockets
+#   pane: "%0"       # optional; otherwise use the session's saved target pane
+
 # One-time prompts / UX flags.
 # When true/missing, tmux-cli may ask to configure Pi MCP on first use of --with-agent pi.
 # promptSetupPiMcp: true
@@ -63,6 +69,32 @@ def default_socket() -> str:
         pass
 
     return FALLBACK_SOCKET
+
+
+def single_session_settings() -> dict:
+    """Read optional MCP server target settings, rejecting invalid configuration."""
+    try:
+        data = yaml.safe_load(config_file_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (yaml.YAMLError, OSError) as exc:
+        raise ValueError(f"Cannot read MCP configuration: {exc}") from exc
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError("MCP configuration must be a mapping")
+    target = data.get("singleSession")
+    if target is None:
+        return {}
+    if not isinstance(target, dict):
+        raise ValueError("singleSession must be a mapping")
+    if set(target) - {"session", "socket", "pane"}:
+        raise ValueError("singleSession only accepts session, socket, and pane")
+    if any(not isinstance(value, str) or not value.strip() for value in target.values()):
+        raise ValueError("singleSession values must be non-empty strings")
+    if not target.get("session"):
+        raise ValueError("singleSession requires session")
+    return dict(target)
 
 
 def session_defaults() -> dict:
