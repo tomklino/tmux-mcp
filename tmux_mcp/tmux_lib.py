@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 import random
 import string
 from typing import NamedTuple
@@ -34,6 +35,11 @@ SCROLL_POPUP_SUFFIX = "-experimental-scroll"
 TARGET_PANE_OPTION = "@tmux_mcp_target_pane"
 
 DEFAULT_AGENT = "claude"
+
+# Scoped to an MCP tool invocation; concurrent servers/calls stay independent.
+_bound_target: ContextVar[tuple[str, str | None, str | None] | None] = ContextVar(
+    "tmux_mcp_bound_target", default=None
+)
 
 
 def default_socket() -> str:
@@ -103,14 +109,34 @@ def resolve_target(session_name: str) -> tuple[str, str]:
     otherwise the session name itself (back-compat for sessions created
     before pane-id targeting existed).
     """
-    socket = resolve_socket(session_name)
-    result = subprocess.run(
-        ["tmux", "-L", socket, "show-option", "-t", session_name,
-         "-qv", TARGET_PANE_OPTION],
-        capture_output=True, text=True,
-    )
-    pane_id = result.stdout.strip() if result.returncode == 0 else ""
-    return socket, (pane_id or session_name)
+    bound = _bound_target.get()
+    if bound is not None and bound[0] != session_name:
+        raise ValueError("Tool session does not match the bound session")
+    socket = bound[1] if bound and bound[1] else resolve_socket(session_name)
+    if bound and bound[1]:
+        result = subprocess.run(
+            ["tmux", "-L", socket, "has-session", "-t", f"={session_name}"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise ValueError(f"Session {session_name!r} not found on socket {socket!r}")
+    pane_id = bound[2] if bound else None
+    if not pane_id:
+        result = subprocess.run(
+            ["tmux", "-L", socket, "show-option", "-t",
+             f"={session_name}" if bound else session_name, "-qv", TARGET_PANE_OPTION],
+            capture_output=True, text=True,
+        )
+        pane_id = result.stdout.strip() if result.returncode == 0 else ""
+    if bound and pane_id:
+        result = subprocess.run(
+            ["tmux", "-L", socket, "list-panes", "-s", "-t", f"={session_name}",
+             "-F", "#{pane_id}"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0 or pane_id not in result.stdout.splitlines():
+            raise ValueError(f"Pane {pane_id!r} is not in session {session_name!r}")
+    return socket, (pane_id or (f"={session_name}" if bound else session_name))
 
 
 def is_valid_color(name: str) -> bool:

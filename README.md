@@ -233,6 +233,40 @@ with custom columns to print out the name of the pod and the image
 it runs.
 ```
 
+### Single-session MCP server
+
+By default the MCP server accepts a session name for every tool call. To bind
+all tools to one session instead, start the server with:
+
+```sh
+tmux-mcp-server --session green
+```
+
+Configure your MCP client to pass these arguments to `tmux-mcp-server`. The
+bound tools omit the session argument and still enforce that session's normal
+permissions. By default, the server searches the managed sockets and targets
+the session's saved shell pane (or its active pane if no target is saved).
+Optionally specify a socket name and a pane ID within that session:
+
+```sh
+tmux-mcp-server --session green --socket tmux-mcp --pane %2
+```
+
+Alternatively, set this in `~/.config/tmux-mcp/config.yaml` (or the file
+specified by `TMUX_MCP_CONFIG_FILE`):
+
+```yaml
+singleSession:
+  session: green
+  socket: tmux-mcp  # optional
+  pane: "%2"        # optional
+```
+
+`--session` replaces the configured target; `--socket` and `--pane` override
+individual configured values when no `--session` is given. Use
+`--multi-session` to ignore the configured binding and restore the default
+multi-session tools. A specified pane must belong to the bound session.
+
 ## Tools Provided
 
 | Tool | Description |
